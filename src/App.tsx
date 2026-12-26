@@ -24,6 +24,13 @@ import {
   MicOff,
 } from 'lucide-react';
 import { AppLaunchCard } from './components/AppLaunchCard';
+import { ArcherConsciousnessOverlay } from './components/ArcherConsciousnessOverlay';
+import { ArcherFloatingBubble } from './components/ArcherFloatingBubble';
+import {
+  ArcherNodeDrawer,
+  SOUL_PRESETS,
+  type ArcherNodeDrawerTab,
+} from './components/ArcherNodeDrawer';
 import { AuthScreen } from './components/AuthScreen';
 import { CalendarView } from './components/CalendarView';
 import {
@@ -94,9 +101,13 @@ import { dataUrlToPromptAttachment } from './utils/attachments';
 import { buildMobileAppLaunch } from './utils/mobileApps';
 import { type BeforeInstallPromptEvent } from './utils/permissions';
 import { ensureYouTubeIframeApi, resolveYouTubeUrls } from './utils/youtube';
+import { setStoredVoiceProfileId } from './utils/voiceProfile';
 import type {
   ActivityLog,
+  ArcherSkillRule,
+  ArcherSoulConfig,
   AssistantThinkingMode,
+  AvatarGender,
   CalendarEvent,
   Conversation,
   ConversationMessage,
@@ -117,6 +128,7 @@ import type {
   TaskItem,
   ThemeMode,
   UserProfile,
+  VoiceEngineMode,
   YouTubeControlCommand,
   YouTubeControlSignal,
 } from './types';
@@ -165,6 +177,49 @@ function MainApp() {
     captureNonce: 0,
     pendingAutoCapture: false,
   });
+  const [avatarGender, setAvatarGender] = useState<AvatarGender>(() => {
+    try {
+      return window.localStorage.getItem('archer_avatar_gender') === 'female' ? 'female' : 'male';
+    } catch {
+      return 'male';
+    }
+  });
+  const [voiceMode, setVoiceMode] = useState<VoiceEngineMode>(() => {
+    try {
+      return window.localStorage.getItem('archer_voice_mode') === 'beta' ? 'beta' : 'live';
+    } catch {
+      return 'live';
+    }
+  });
+  const [skills, setSkills] = useState<ArcherSkillRule[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('archer_custom_skills');
+      const parsed = raw ? (JSON.parse(raw) as ArcherSkillRule[]) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [soul, setSoul] = useState<ArcherSoulConfig>(() => {
+    try {
+      const raw = window.localStorage.getItem('archer_soul_config');
+      if (raw) {
+        const parsed = JSON.parse(raw) as ArcherSoulConfig;
+        if (parsed?.instruction) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const preset = SOUL_PRESETS[0];
+    return {
+      presetId: preset.id,
+      displayLabel: preset.bnLabel,
+      instruction: preset.instruction,
+    };
+  });
+  const [nodeDrawerTab, setNodeDrawerTab] = useState<ArcherNodeDrawerTab | null>(null);
+  const [consciousnessOpen, setConsciousnessOpen] = useState(false);
+  const [floatOpen, setFloatOpen] = useState(false);
   const [runtimeError, setRuntimeError] = useState<Error | null>(null);
   const migratedAssistantRef = useRef(false);
   const activeConvIdRef = useRef<string | null>(null);
@@ -179,6 +234,56 @@ function MainApp() {
   useEffect(() => {
     msgCountRef.current = messages.length;
   }, [messages.length]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('archer_avatar_gender', avatarGender);
+    } catch {
+      // ignore
+    }
+  }, [avatarGender]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('archer_voice_mode', voiceMode);
+    } catch {
+      // ignore
+    }
+  }, [voiceMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('archer_custom_skills', JSON.stringify(skills));
+    } catch {
+      // ignore
+    }
+  }, [skills]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('archer_soul_config', JSON.stringify(soul));
+    } catch {
+      // ignore
+    }
+  }, [soul]);
+
+  const handleChangeAvatarGender = useCallback((next: AvatarGender) => {
+    setAvatarGender(next);
+    setStoredVoiceProfileId(next === 'male' ? 'puck_friendly' : 'zephyr_warm');
+  }, []);
+
+  const executePageScroll = useCallback((rawDir: string) => {
+    const dir = rawDir.trim().toLowerCase();
+    if (dir === 'top') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (dir === 'bottom') {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+    } else if (dir === 'up') {
+      window.scrollBy({ top: -Math.round(window.innerHeight * 0.7), behavior: 'smooth' });
+    } else {
+      window.scrollBy({ top: Math.round(window.innerHeight * 0.7), behavior: 'smooth' });
+    }
+  }, []);
 
   if (runtimeError) {
     throw runtimeError;
@@ -971,9 +1076,17 @@ function MainApp() {
         if (matched) {
           void updateTaskStatus(matched.id, 'completed');
         }
+      } else if (call.name === 'scroll_page') {
+        executePageScroll(String(args.direction || 'down'));
+      } else if (call.name === 'toggle_consciousness') {
+        const act = String(args.action || 'open').toLowerCase();
+        setConsciousnessOpen(act !== 'close');
+      } else if (call.name === 'toggle_float') {
+        const act = String(args.action || 'open').toLowerCase();
+        setFloatOpen(act !== 'close');
       }
     },
-    [allContactMemories, applyCameraCommand, applyNavTab, dispatchYouTubeControl, isVerified, language, tasks, uid],
+    [allContactMemories, applyCameraCommand, applyNavTab, dispatchYouTubeControl, executePageScroll, isVerified, language, tasks, uid],
   );
 
   const liveVoice = useLiveVoiceSession({
@@ -983,6 +1096,10 @@ function MainApp() {
     buildSessionConfig: () => ({
       assistantName: profile?.assistantName || 'Archer AI',
       language,
+      soulInstruction: soul.instruction,
+      customSkills: skills
+        .filter((s) => s.enabled)
+        .map((s) => ({ title: s.title, instruction: s.instruction })),
       history: messages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
       context: {
         contacts: allContactMemories
@@ -1054,6 +1171,10 @@ function MainApp() {
       attachments: attachedForTurn,
       thinkingMode,
       useSearch,
+      soulInstruction: soul.instruction,
+      customSkills: skills
+        .filter((s) => s.enabled)
+        .map((s) => ({ title: s.title, instruction: s.instruction })),
       context: { tasks, reminders, events, memories: [...prioritizedContacts, ...nonContactMemories] },
     });
 
@@ -1422,6 +1543,12 @@ function MainApp() {
         if (matched) {
           void updateTaskStatus(matched.id, 'completed');
         }
+      } else if (actionType === 'scroll_page') {
+        executePageScroll(actionTitle || 'down');
+      } else if (actionType === 'toggle_consciousness') {
+        setConsciousnessOpen((actionTitle || 'open').toLowerCase() !== 'close');
+      } else if (actionType === 'toggle_float') {
+        setFloatOpen((actionTitle || 'open').toLowerCase() !== 'close');
       }
     };
 
@@ -1680,7 +1807,7 @@ function MainApp() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6">
+      <main className={`${activeTab === 'home' ? 'max-w-[1460px]' : 'max-w-7xl'} mx-auto px-3 sm:px-6 py-4 sm:py-6`}>
         <CameraCapturePanel
           language={language}
           state={cameraState}
@@ -1813,12 +1940,24 @@ function MainApp() {
             events={events}
             activities={activities}
             conversations={conversations}
+            messages={messages}
+            notes={notes}
             memories={memories}
             lastAssistantReply={lastAssistantReply}
             lastReplySources={lastReplySources}
             attachments={pendingAttachments}
             thinkingMode={thinkingMode}
             useSearch={useSearch}
+            avatarGender={avatarGender}
+            voiceMode={voiceMode}
+            skills={skills}
+            soul={soul}
+            onChangeAvatarGender={handleChangeAvatarGender}
+            onChangeVoiceMode={setVoiceMode}
+            onOpenNodeDrawer={setNodeDrawerTab}
+            onOpenConsciousness={() => setConsciousnessOpen(true)}
+            onToggleFloat={() => setFloatOpen((prev) => !prev)}
+            isFloatOpen={floatOpen}
             onAddAttachments={(next) =>
               setPendingAttachments((prev) => [...prev, ...next].slice(0, 6))
             }
@@ -1837,6 +1976,7 @@ function MainApp() {
               liveError: liveVoice.liveError,
               onToggleLive: () => void liveVoice.toggleLiveSession(),
               onToggleAlwaysOn: liveVoice.toggleAlwaysOn,
+              onSendVideoFrame: liveVoice.sendVideoFrame,
             }}
             onOpenQuickDialer={() => {
               setPendingPhoneCall({
@@ -1908,6 +2048,33 @@ function MainApp() {
                 action: !rem.isCompleted ? 'Reminder done' : 'Reminder active',
                 summary: rem.title,
                 module: 'reminders',
+              });
+            }}
+            onAskWithScreenPhoto={(dataUrl) => {
+              const att = dataUrlToPromptAttachment(
+                dataUrl,
+                language === 'bn' ? 'স্ক্রিন-ছবি.jpg' : 'screen-capture.jpg',
+              );
+              if (att) {
+                setPendingAttachments((prev) => [...prev.slice(-4), att]);
+              }
+            }}
+            onQuickCreateTask={async (title) => {
+              await createTask({
+                uid: uid!,
+                title,
+                description: '',
+                priority: 'medium',
+                dueDate: new Date().toISOString().slice(0, 10),
+                category: 'Personal',
+              });
+            }}
+            onQuickCreateReminder={async (title, remindAt) => {
+              await createReminder({
+                uid: uid!,
+                title,
+                remindAt,
+                repeatInterval: 'none',
               });
             }}
           />
@@ -2101,6 +2268,53 @@ function MainApp() {
           );
         })}
       </nav>
+
+      <ArcherNodeDrawer
+        openTab={nodeDrawerTab}
+        language={language}
+        skills={skills}
+        soul={soul}
+        onChangeTab={setNodeDrawerTab}
+        onClose={() => setNodeDrawerTab(null)}
+        onAddSkill={(title, instruction) =>
+          setSkills((prev) => [
+            { id: `sk-${Date.now()}`, title, instruction, enabled: true },
+            ...prev,
+          ])
+        }
+        onToggleSkill={(id) =>
+          setSkills((prev) =>
+            prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)),
+          )
+        }
+        onDeleteSkill={(id) => setSkills((prev) => prev.filter((s) => s.id !== id))}
+        onUpdateSoul={setSoul}
+      />
+
+      <ArcherConsciousnessOverlay
+        open={consciousnessOpen}
+        language={language}
+        assistantName={assistantName}
+        voiceStatus={liveVoice.status}
+        micLevel={liveVoice.micLevel}
+        liveUserText={liveVoice.liveUserText}
+        liveAssistantText={liveVoice.liveAssistantText}
+        onToggleMic={() => void liveVoice.toggleLiveSession()}
+        onClose={() => setConsciousnessOpen(false)}
+      />
+
+      <ArcherFloatingBubble
+        open={floatOpen}
+        language={language}
+        assistantName={assistantName}
+        gender={avatarGender}
+        voiceStatus={liveVoice.status}
+        audioLevel={liveVoice.micLevel}
+        lastReply={lastAssistantReply}
+        onToggleMic={() => void liveVoice.toggleLiveSession()}
+        onScrollDirection={(dir) => executePageScroll(dir)}
+        onClose={() => setFloatOpen(false)}
+      />
     </div>
   );
 }

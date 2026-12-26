@@ -227,3 +227,63 @@ export interface PendingNewsAction {
   category: NewsCategory;
   query?: string;
 }
+
+export type AvatarGender = 'female' | 'male';
+export type VoiceEngineMode = 'live' | 'beta';
+
+export interface WorkshopLayer {
+  id: string;
+  label: string;
+  role: string;
+  shape: 'slab' | 'frame' | 'ring' | 'core' | 'grid' | 'pyramid';
+  color: 'cyan' | 'sky' | 'emerald' | 'amber' | 'violet' | 'rose';
+  width: number;
+  depth: number;
+  thickness: number;
+  accentNote?: string;
+}
+
+export interface WorkshopModel {
+  id: string;
+  title: string;
+  subtitle: string;
+  summary: string;
+  layers: WorkshopLayer[];
+  generatedAt?: string;
+}
+
+export interface ArcherSkillRule {
+  id: string;
+  title: string;
+  instruction: string;
+  enabled: boolean;
+}
+
+export interface ArcherSoulConfig {
+  presetId: 'warm_companion' | 'executive_strategist' | 'concise_engineer' | 'creative_mentor' | 'custom';
+  displayLabel: string;
+  instruction: string;
+}
+
+export interface WeatherForecastDay {
+  date: string;
+  label: string;
+  maxTempC: number;
+  minTempC: number;
+  weatherCode: number;
+  conditionBn: string;
+  conditionEn: string;
+}
+
+export interface WeatherResponse {
+  locationLabel: string;
+  currentTempC: number;
+  currentCode: number;
+  humidity?: number;
+  windKmh?: number;
+  conditionBn: string;
+  conditionEn: string;
+  days: WeatherForecastDay[];
+  updatedAt: string;
+}
+

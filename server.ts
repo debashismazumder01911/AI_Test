@@ -471,6 +471,42 @@ const assistantTools: FunctionDeclaration[] = [
       required: ['title'],
     },
   },
+  {
+    name: 'scroll_page',
+    description: 'Scroll the current screen smoothly up, down, to top, or to bottom when the user asks to scroll.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        direction: {
+          type: Type.STRING,
+          description: 'One of: "down", "up", "top", "bottom"',
+        },
+      },
+      required: ['direction'],
+    },
+  },
+  {
+    name: 'toggle_consciousness',
+    description: 'Open or close the full-screen Consciousness radial voice interface.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: '"open" or "close"' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'toggle_float',
+    description: 'Open or close the floating Archer AI mini assistant bubble.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: '"open" or "close"' },
+      },
+      required: ['action'],
+    },
+  },
 ];
 
 const serverAutonomousTools: FunctionDeclaration[] = [
@@ -590,6 +626,20 @@ function formatToolFallbackReply(
   if (name === 'complete_task') {
     return isBn ? 'কাজটি সম্পন্ন হিসেবে চিহ্নিত করেছি।' : 'Marked the task as completed.';
   }
+  if (name === 'scroll_page') {
+    const dir = String(args.direction || 'down');
+    return isBn
+      ? dir === 'up' || dir === 'top'
+        ? 'জি, উপরে স্ক্রল করছি।'
+        : 'জি, স্ক্রল করছি।'
+      : `Scrolling ${dir}.`;
+  }
+  if (name === 'toggle_consciousness') {
+    return isBn ? 'কনশাসনেস মোড চালু করছি।' : 'Toggling Consciousness mode.';
+  }
+  if (name === 'toggle_float') {
+    return isBn ? 'ফ্লোটিং মোড চালু করছি।' : 'Toggling Floating mode.';
+  }
   return isBn ? `${assistantName} কাজটি সম্পন্ন করেছে।` : 'Done.';
 }
 
@@ -615,6 +665,57 @@ function resolveLocalDeviceActionFallback(
   const isBn = language === 'bn';
   const hasQuestionWord = /(\?|কী|কিভাবে|কেন|কখন|কোথায়|কেমন|ব্যাখ্যা|\b(?:what|how|why|explain)\b)/i.test(msg);
   if (!msg || hasQuestionWord) return null;
+
+  // Scroll / Consciousness / Float UI commands (e.g., "আর্চার তুমি স্ক্রল করো", "scroll down")
+  if (/(স্ক্রল|scroll\s*(?:down|up|top|bottom)?)/i.test(msg)) {
+    let direction = 'down';
+    if (/(একদম\s*উপরে|সবার\s*উপরে|scroll\s*(?:to\s*)?top)/i.test(msg)) direction = 'top';
+    else if (/(একদম\s*নিচে|সবার\s*নিচে|scroll\s*(?:to\s*)?bottom)/i.test(msg)) direction = 'bottom';
+    else if (/(উপরে|উপরের\s*দিকে|scroll\s*up)/i.test(msg)) direction = 'up';
+    return {
+      reply: isBn
+        ? direction === 'up' || direction === 'top'
+          ? 'জি, উপরে স্ক্রল করছি।'
+          : 'জি, স্ক্রল করছি।'
+        : `Scrolling ${direction}.`,
+      actionType: 'scroll_page',
+      actionTitle: direction,
+      actionDetails: '',
+      actionDateTime: '',
+    };
+  }
+  if (/(কনশাসনেস|consciousness)/i.test(msg)) {
+    const close = /(বন্ধ|close|exit|stop)/i.test(msg);
+    return {
+      reply: isBn
+        ? close
+          ? 'কনশাসনেস মোড বন্ধ করছি।'
+          : 'কনশাসনেস মোড চালু করছি।'
+        : close
+          ? 'Closing Consciousness mode.'
+          : 'Opening Consciousness mode.',
+      actionType: 'toggle_consciousness',
+      actionTitle: close ? 'close' : 'open',
+      actionDetails: '',
+      actionDateTime: '',
+    };
+  }
+  if (/(ফ্লোটিং\s*মোড|floating\s*mode|float\s*mode)/i.test(msg)) {
+    const close = /(বন্ধ|close|exit|stop)/i.test(msg);
+    return {
+      reply: isBn
+        ? close
+          ? 'ফ্লোটিং মোড বন্ধ করছি।'
+          : 'ফ্লোটিং মোড চালু করছি।'
+        : close
+          ? 'Closing Floating mode.'
+          : 'Opening Floating mode.',
+      actionType: 'toggle_float',
+      actionTitle: close ? 'close' : 'open',
+      actionDetails: '',
+      actionDateTime: '',
+    };
+  }
 
   // Live current news commands ("চলমান সংবাদ", "আজকের খবর", "ব্রেকিং নিউজ", "live news", "sports news")
   if (
@@ -1011,6 +1112,8 @@ async function startServer() {
         attachments = [],
         thinkingMode = 'fast',
         useSearch = false,
+        soulInstruction = '',
+        customSkills = [],
       } = req.body as {
         message?: string;
         language?: string;
@@ -1020,6 +1123,8 @@ async function startServer() {
         attachments?: ReplyAttachmentPayload[];
         thinkingMode?: 'fast' | 'deep';
         useSearch?: boolean;
+        soulInstruction?: string;
+        customSkills?: Array<{ title?: string; instruction?: string }>;
       };
 
       const safeAttachments = Array.isArray(attachments) ? attachments.slice(0, 6) : [];
@@ -1059,7 +1164,7 @@ async function startServer() {
         safeAttachments.length === 0 &&
         !hasNonWhatsAppUrl &&
         (isBarePhoneInput ||
-          /(হোয়াটসঅ্যাপ|whatsapp|ডায়ালার|ডায়াল|dialer|dial|কল\s*(দাও|কর|দিতে|দরকার|হবে)|ফোন\s*(দাও|কর|অ্যাপ)|phone\s*(app|call)|call\s+|ইউটিউব|youtube|গান\s*চালা|গান\s*শোনা|গান\s*বাজা|নেক্সট|পরের\s*গান|আগের\s*গান|সাউন্ড|ভলিউম|আওয়াজ|next|previous|volume|pause|resume|mute|unmute|ফেসবুক|facebook|ইনস্টাগ্রাম|instagram|মেসেঞ্জার|messenger|টেলিগ্রাম|telegram|ইমো|imo|টিকটক|tiktok|স্পটিফাই|spotify|জিমেইল|gmail|ম্যাপস|maps|প্লে\s*স্টোর|play\s*store|বিকাশ|bkash|নগদ|nagad|ক্রোম|chrome|গ্যালারি|ফটোস|gallery|photos|ফাইল\s*ম্যানেজার|file\s*manager|ঘড়ি|অ্যালার্ম|clock|alarm|ড্রাইভ|drive|মিট|meet|জুম|zoom|নেটফ্লিক্স|netflix|ক্যালকুলেটর|calculator|মেসেজ|এসএমএস|messages|sms|settings|অ্যাপ\s*(খোল|চালু|ওপেন)|অ্যাপে\s*যেতে|ক্যামেরা|camera|ছবি\s*তোল|ক্যাপচার|capture|হোম\s*স্ক্রিন|মোবাইল\s*হোম|হোমে\s*আস|হোমে\s*যাও|home\s*screen|সেটিংস|রিমাইন্ডার|ক্যালেন্ডার|টাস্ক|সেভ\s*কর|নম্বর|সংবাদ|খবর|নিউজ|\bnews\b)/i.test(
+          /(স্ক্রল|scroll|কনশাসনেস|consciousness|ফ্লোটিং\s*মোড|float\s*mode|হোয়াটসঅ্যাপ|whatsapp|ডায়ালার|ডায়াল|dialer|dial|কল\s*(দাও|কর|দিতে|দরকার|হবে)|ফোন\s*(দাও|কর|অ্যাপ)|phone\s*(app|call)|call\s+|ইউটিউব|youtube|গান\s*চালা|গান\s*শোনা|গান\s*বাজা|নেক্সট|পরের\s*গান|আগের\s*গান|সাউন্ড|ভলিউম|আওয়াজ|next|previous|volume|pause|resume|mute|unmute|ফেসবুক|facebook|ইনস্টাগ্রাম|instagram|মেসেঞ্জার|messenger|টেলিগ্রাম|telegram|ইমো|imo|টিকটক|tiktok|স্পটিফাই|spotify|জিমেইল|gmail|ম্যাপস|maps|প্লে\s*স্টোর|play\s*store|বিকাশ|bkash|নগদ|nagad|ক্রোম|chrome|গ্যালারি|ফটোস|gallery|photos|ফাইল\s*ম্যানেজার|file\s*manager|ঘড়ি|অ্যালার্ম|clock|alarm|ড্রাইভ|drive|মিট|meet|জুম|zoom|নেটফ্লিক্স|netflix|ক্যালকুলেটর|calculator|মেসেজ|এসএমএস|messages|sms|settings|অ্যাপ\s*(খোল|চালু|ওপেন)|অ্যাপে\s*যেতে|ক্যামেরা|camera|ছবি\s*তোল|ক্যাপচার|capture|হোম\s*স্ক্রিন|মোবাইল\s*হোম|হোমে\s*আস|হোমে\s*যাও|home\s*screen|সেটিংস|রিমাইন্ডার|ক্যালেন্ডার|টাস্ক|সেভ\s*কর|নম্বর|সংবাদ|খবর|নিউজ|\bnews\b)/i.test(
             normalizedInputForDetect,
           ));
 
@@ -1092,8 +1197,19 @@ async function startServer() {
         minute: '2-digit',
       });
 
+      const safeSoul = typeof soulInstruction === 'string' ? soulInstruction.trim().slice(0, 1200) : '';
+      const safeSkillsList = Array.isArray(customSkills)
+        ? customSkills
+            .filter((s) => s && (s.title || s.instruction))
+            .slice(0, 12)
+            .map((s) => `- ${String(s.title || 'Rule').slice(0, 60)}: ${String(s.instruction || '').slice(0, 260)}`)
+            .join('\n')
+        : '';
+
       const commonContextBlock = [
         `Current local date & time (Asia/Dhaka): ${nowTimeLabel}`,
+        safeSoul ? `Active Soul / Behavior Persona:\n${safeSoul}` : '',
+        safeSkillsList ? `Active Custom Skills (follow these rules):\n${safeSkillsList}` : '',
         `Current user context:`,
         `Saved Contacts: ${JSON.stringify((context.contacts || []).slice(0, 30))}`,
         `Tasks: ${JSON.stringify((context.tasks || []).slice(0, 8))}`,
@@ -1101,7 +1217,9 @@ async function startServer() {
         `Calendar Events: ${JSON.stringify((context.events || []).slice(0, 8))}`,
         `Memories: ${JSON.stringify((context.memories || []).slice(0, 8))}`,
         `Interface language preference: ${language}`,
-      ].join('\n');
+      ]
+        .filter(Boolean)
+        .join('\n');
 
       if (useFullGeminiMode) {
         const geminiInstruction = [
@@ -1242,6 +1360,27 @@ async function startServer() {
               return {
                 actionType: 'complete_task',
                 actionTitle: String(a.title || ''),
+                actionDetails: '',
+                actionDateTime: '',
+              };
+            case 'scroll_page':
+              return {
+                actionType: 'scroll_page',
+                actionTitle: String(a.direction || 'down'),
+                actionDetails: '',
+                actionDateTime: '',
+              };
+            case 'toggle_consciousness':
+              return {
+                actionType: 'toggle_consciousness',
+                actionTitle: String(a.action || 'open'),
+                actionDetails: '',
+                actionDateTime: '',
+              };
+            case 'toggle_float':
+              return {
+                actionType: 'toggle_float',
+                actionTitle: String(a.action || 'open'),
                 actionDetails: '',
                 actionDateTime: '',
               };
@@ -2126,6 +2265,207 @@ async function startServer() {
     }
   });
 
+  // Live weather proxy via Open-Meteo (real forecast data, cached 10 min)
+  const weatherCache = new Map<string, { expiresAt: number; payload: unknown }>();
+  const weatherCodeToText = (code: number): { bn: string; en: string } => {
+    if (code === 0) return { bn: 'পরিষ্কার আকাশ', en: 'Clear sky' };
+    if (code === 1 || code === 2) return { bn: 'আংশিক মেঘলা', en: 'Partly cloudy' };
+    if (code === 3) return { bn: 'মেঘলা আকাশ', en: 'Overcast' };
+    if (code === 45 || code === 48) return { bn: 'কুয়াশাচ্ছন্ন', en: 'Foggy' };
+    if (code >= 51 && code <= 57) return { bn: 'গুঁড়ি গুঁড়ি বৃষ্টি', en: 'Drizzle' };
+    if (code >= 61 && code <= 67) return { bn: 'বৃষ্টি', en: 'Rain' };
+    if (code >= 71 && code <= 77) return { bn: 'তুষারপাত', en: 'Snow' };
+    if (code >= 80 && code <= 82) return { bn: 'হালকা বৃষ্টি', en: 'Rain showers' };
+    if (code >= 95) return { bn: 'বজ্রবৃষ্টি', en: 'Thunderstorm' };
+    return { bn: 'স্বাভাবিক', en: 'Fair' };
+  };
+
+  app.get('/api/weather', async (req, res) => {
+    const rawLat = Number(req.query.lat);
+    const rawLon = Number(req.query.lon);
+    const lat = Number.isFinite(rawLat) && Math.abs(rawLat) <= 90 ? Number(rawLat.toFixed(2)) : 23.81;
+    const lon = Number.isFinite(rawLon) && Math.abs(rawLon) <= 180 ? Number(rawLon.toFixed(2)) : 90.41;
+    const label =
+      typeof req.query.label === 'string' && req.query.label.trim()
+        ? req.query.label.trim().slice(0, 60)
+        : lat === 23.81 && lon === 90.41
+          ? 'Dhaka, Bangladesh'
+          : `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+
+    const cacheKey = `${lat},${lon}:${label}`;
+    const cached = weatherCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
+    try {
+      const apiUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=3`;
+      const wxRes = await fetch(apiUrl, { signal: AbortSignal.timeout(5000) });
+      if (!wxRes.ok) {
+        res.status(502).json({ error: 'Weather service unavailable.' });
+        return;
+      }
+      const data = (await wxRes.json()) as {
+        current?: {
+          temperature_2m?: number;
+          relative_humidity_2m?: number;
+          wind_speed_10m?: number;
+          weather_code?: number;
+        };
+        daily?: {
+          time?: string[];
+          weather_code?: number[];
+          temperature_2m_max?: number[];
+          temperature_2m_min?: number[];
+        };
+      };
+      const curCode = Number(data.current?.weather_code ?? 0);
+      const curText = weatherCodeToText(curCode);
+      const dates = data.daily?.time ?? [];
+      const codes = data.daily?.weather_code ?? [];
+      const maxs = data.daily?.temperature_2m_max ?? [];
+      const mins = data.daily?.temperature_2m_min ?? [];
+      const dayLabels = ['Today', 'Tomorrow', 'Day After'];
+      const days = dates.slice(0, 3).map((d, idx) => {
+        const dc = Number(codes[idx] ?? 0);
+        const dt = weatherCodeToText(dc);
+        return {
+          date: d,
+          label: dayLabels[idx] || d.slice(5),
+          maxTempC: Math.round(Number(maxs[idx] ?? 0)),
+          minTempC: Math.round(Number(mins[idx] ?? 0)),
+          weatherCode: dc,
+          conditionBn: dt.bn,
+          conditionEn: dt.en,
+        };
+      });
+
+      const payload = {
+        locationLabel: label,
+        currentTempC: Math.round(Number(data.current?.temperature_2m ?? 0)),
+        currentCode: curCode,
+        humidity: Math.round(Number(data.current?.relative_humidity_2m ?? 0)),
+        windKmh: Math.round(Number(data.current?.wind_speed_10m ?? 0)),
+        conditionBn: curText.bn,
+        conditionEn: curText.en,
+        days,
+        updatedAt: new Date().toISOString(),
+      };
+      weatherCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
+      res.json(payload);
+    } catch {
+      res.status(502).json({ error: 'Unable to fetch live weather right now.' });
+    }
+  });
+
+  // Archer Workshop 3D Diagram & Exploded Layer Blueprint Generator via Gemini Interactions API
+  app.post('/api/assistant/workshop', async (req, res) => {
+    try {
+      const { prompt = '', language = 'bn' } = req.body as {
+        prompt?: string;
+        language?: string;
+      };
+      const cleanPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 400) : '';
+      if (!cleanPrompt) {
+        res.status(400).json({ error: 'Please enter a 3D model or diagram prompt.' });
+        return;
+      }
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(500).json({ error: 'GEMINI_API_KEY is not configured in server secrets.' });
+        return;
+      }
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: [
+          'You are an engineering diagram architect for Archer AI Workshop.',
+          'Given a user prompt, decompose the requested object, device, or system into 4 to 6 stacked isometric 3D layers from top (index 0) to bottom.',
+          'Choose clear geometric shapes: "slab", "frame", "ring", "core", "grid", or "pyramid".',
+          'Choose colors strictly from: "cyan", "sky", "emerald", "amber", "violet", or "rose".',
+          'Keep width and depth between 95 and 220, and thickness between 8 and 24.',
+          language === 'bn'
+            ? 'Write summary and accentNote in natural concise Bengali (labels may be concise bilingual or English technical terms).'
+            : 'Write all fields clearly and concisely in English.',
+        ].join(' '),
+        input: `Build an exploded 3D layered blueprint for: ${cleanPrompt}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              subtitle: { type: 'string' },
+              summary: { type: 'string' },
+              layers: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    label: { type: 'string' },
+                    role: { type: 'string' },
+                    shape: { type: 'string', enum: ['slab', 'frame', 'ring', 'core', 'grid', 'pyramid'] },
+                    color: { type: 'string', enum: ['cyan', 'sky', 'emerald', 'amber', 'violet', 'rose'] },
+                    width: { type: 'number' },
+                    depth: { type: 'number' },
+                    thickness: { type: 'number' },
+                    accentNote: { type: 'string' },
+                  },
+                  required: ['id', 'label', 'role', 'shape', 'color', 'width', 'depth', 'thickness'],
+                },
+              },
+            },
+            required: ['title', 'subtitle', 'summary', 'layers'],
+          },
+        },
+      });
+
+      const raw = (interaction.output_text ?? '').trim();
+      const parsed = JSON.parse(raw) as {
+        title?: string;
+        subtitle?: string;
+        summary?: string;
+        layers?: Array<Record<string, unknown>>;
+      };
+
+      const validShapes = new Set(['slab', 'frame', 'ring', 'core', 'grid', 'pyramid']);
+      const validColors = new Set(['cyan', 'sky', 'emerald', 'amber', 'violet', 'rose']);
+      const safeLayers = (Array.isArray(parsed.layers) ? parsed.layers : [])
+        .slice(0, 6)
+        .map((l, idx) => ({
+          id: String(l.id || `L${idx + 1}`).slice(0, 16),
+          label: String(l.label || `Layer ${idx + 1}`).slice(0, 48),
+          role: String(l.role || 'Subsystem').slice(0, 64),
+          shape: validShapes.has(String(l.shape)) ? String(l.shape) : 'slab',
+          color: validColors.has(String(l.color)) ? String(l.color) : 'cyan',
+          width: Math.max(95, Math.min(220, Number(l.width) || 170)),
+          depth: Math.max(95, Math.min(220, Number(l.depth) || 150)),
+          thickness: Math.max(8, Math.min(24, Number(l.thickness) || 14)),
+          accentNote: typeof l.accentNote === 'string' ? l.accentNote.slice(0, 120) : '',
+        }));
+
+      if (safeLayers.length === 0) {
+        res.status(502).json({ error: 'Workshop returned no layers for that prompt.' });
+        return;
+      }
+
+      res.json({
+        id: `ws-${Date.now()}`,
+        title: String(parsed.title || cleanPrompt).slice(0, 64),
+        subtitle: String(parsed.subtitle || 'Exploded 3D Blueprint').slice(0, 64),
+        summary: String(parsed.summary || '').slice(0, 260),
+        layers: safeLayers,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const { status, message } = getApiErrorStatus(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2169,6 +2509,8 @@ async function startServer() {
           voiceName?: string;
           history?: HistoryMessage[];
           context?: AssistantContext;
+          soulInstruction?: string;
+          customSkills?: Array<{ title?: string; instruction?: string }>;
         };
 
         if (msg.type === 'start' && !session) {
@@ -2199,12 +2541,26 @@ async function startServer() {
             minute: '2-digit',
           });
 
+          const safeSoulLive =
+            typeof msg.soulInstruction === 'string' ? msg.soulInstruction.trim().slice(0, 1000) : '';
+          const safeSkillsLive = Array.isArray(msg.customSkills)
+            ? msg.customSkills
+                .filter((s) => s && (s.title || s.instruction))
+                .slice(0, 10)
+                .map((s) => `- ${String(s.title || 'Rule').slice(0, 60)}: ${String(s.instruction || '').slice(0, 200)}`)
+                .join('\n')
+            : '';
+
           const liveInstruction = [
             `You are "${safeName}", a warm, natural, human-like voice & vision AI Personal Assistant.`,
             voicePreset.liveToneInstruction,
+            safeSoulLive ? `Soul / Personality Persona:\n${safeSoulLive}` : '',
+            safeSkillsLive ? `Custom Skills (follow these rules):\n${safeSkillsLive}` : '',
             `Current local time (Asia/Dhaka): ${liveNowLabel}`,
             `Speak and reply in natural, warm, everyday spoken Bengali (বাংলা) by default (like a real person talking, never stiff bookish phrasing), unless the user explicitly speaks in English.`,
             `Keep spoken replies concise, empathetic, and natural (1-3 short sentences) with natural conversational rhythm and pauses.`,
+            `If the user asks to scroll the page/screen ("আর্চার তুমি স্ক্রল করো", "নিচে স্ক্রল করো", "উপরে স্ক্রল করো", "scroll down/up"), call scroll_page immediately.`,
+            `If the user asks to open Consciousness mode ("কনশাসনেস মোড চালু করো") call toggle_consciousness. If they ask for Floating mode ("ফ্লোটিং মোড চালু করো") call toggle_float.`,
             `If the user asks to view live/current/breaking news ("চলমান সংবাদ দেখাও", "আজকের খবর", "খেলার খবর", "live news"), call show_news(category, query) immediately so the Live News card appears on screen.`,
             `If the user asks about live weather, current prices, specific web facts, or questions, call search_web(query) immediately to fetch real-time results. If they ask about a webpage URL, call fetch_url(url).`,
             `If camera video frames are streaming, observe them carefully in real time to identify objects, read/translate text, diagnose problems, or answer questions about what the user shows you.`,

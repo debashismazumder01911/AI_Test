@@ -18,6 +18,8 @@ interface UseLiveVoiceSessionOptions {
     language: LanguageCode;
     history: Array<{ role: string; content: string }>;
     context: Record<string, unknown>;
+    soulInstruction?: string;
+    customSkills?: Array<{ title: string; instruction: string }>;
   };
   onTurnComplete: (userText: string, assistantText: string) => void;
   onToolCall: (call: LiveToolCallPayload) => void;

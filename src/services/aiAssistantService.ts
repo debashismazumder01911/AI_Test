@@ -10,6 +10,8 @@ import type {
   PromptAttachment,
   ReminderItem,
   TaskItem,
+  WeatherResponse,
+  WorkshopModel,
 } from '../types';
 import {
   getStoredVoiceProfileId,
@@ -29,6 +31,9 @@ export type AssistantActionType =
   | 'navigate_tab'
   | 'camera_action'
   | 'show_news'
+  | 'scroll_page'
+  | 'toggle_consciousness'
+  | 'toggle_float'
   | 'create_task'
   | 'complete_task'
   | 'create_reminder'
@@ -65,6 +70,8 @@ export async function askAssistant(params: {
   attachments?: PromptAttachment[];
   thinkingMode?: AssistantThinkingMode;
   useSearch?: boolean;
+  soulInstruction?: string;
+  customSkills?: Array<{ title: string; instruction: string }>;
   context: {
     tasks: TaskItem[];
     reminders: ReminderItem[];
@@ -90,6 +97,8 @@ export async function askAssistant(params: {
       history: params.history,
       thinkingMode: params.thinkingMode || 'fast',
       useSearch: Boolean(params.useSearch),
+      soulInstruction: params.soulInstruction || '',
+      customSkills: params.customSkills || [],
       attachments: (params.attachments || []).map((a) => ({
         name: a.name,
         mimeType: a.mimeType,
@@ -309,4 +318,57 @@ export async function fetchLiveNews(params: {
   }
   return (await res.json()) as LiveNewsResponse;
 }
+
+export async function generateWorkshopBlueprint(params: {
+  prompt: string;
+  language: LanguageCode;
+}): Promise<WorkshopModel> {
+  const res = await fetch('/api/assistant/workshop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: params.prompt,
+      language: params.language,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<WorkshopModel> & { error?: string };
+  if (!res.ok || !data.layers || !Array.isArray(data.layers) || data.layers.length === 0) {
+    throw new Error(data.error || 'Could not construct 3D diagram right now.');
+  }
+  return {
+    id: data.id || `ws-${Date.now()}`,
+    title: data.title || params.prompt.slice(0, 40),
+    subtitle: data.subtitle || 'Exploded Architecture',
+    summary: data.summary || '',
+    layers: data.layers,
+    generatedAt: data.generatedAt || new Date().toISOString(),
+  };
+}
+
+export async function fetchLiveWeather(params?: {
+  lat?: number;
+  lon?: number;
+  locationLabel?: string;
+}): Promise<WeatherResponse> {
+  const qs = new URLSearchParams();
+  if (typeof params?.lat === 'number' && Number.isFinite(params.lat)) {
+    qs.set('lat', String(params.lat));
+  }
+  if (typeof params?.lon === 'number' && Number.isFinite(params.lon)) {
+    qs.set('lon', String(params.lon));
+  }
+  if (params?.locationLabel) {
+    qs.set('label', params.locationLabel.slice(0, 60));
+  }
+  const queryStr = qs.toString();
+  const res = await fetch(`/api/weather${queryStr ? `?${queryStr}` : ''}`);
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(
+      (errBody as { error?: string })?.error || `Failed to load weather (${res.status})`,
+    );
+  }
+  return (await res.json()) as WeatherResponse;
+}
+
 
